@@ -4,10 +4,11 @@ export default {
   label: 'Java',
   value: 'java',
   source_file: 'Solution.java',
-  compile_cmd: 'javac Solution.java',
-  run_cmd: 'java -Xmx256m Solution',
+  compile_cmd: 'javac -J-Xmx512m -J-XX:+UseSerialGC Solution.java',
+  run_cmd: 'java -Xmx256m -XX:+UseSerialGC Solution',
   default_cpu_limit: 5.0,
   default_memory_limit: 262144,
+  runtime_overhead: 524288, // KB the JVM takes besides the heap
   resolve(sourceCode) {
     let className = 'Solution';
 
@@ -49,8 +50,8 @@ export default {
 
     return {
       source_file: `${className}.java`,
-      compile_cmd: `javac ${className}.java`,
-      run_cmd: `java -Xmx256m ${className}`,
+      compile_cmd: `javac -J-Xmx512m -J-XX:+UseSerialGC ${className}.java`,
+      run_cmd: `java -Xmx256m -XX:+UseSerialGC ${className}`,
       source_code: prefix + sanitizedCode,
     };
   },

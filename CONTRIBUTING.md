@@ -134,6 +134,7 @@ export default {
   run_cmd: './Solution',                     // Execution command
   default_cpu_limit: 2.0,                    // CPU time limit in seconds
   default_memory_limit: 262144,              // Memory ceiling (KB)
+  // runtime_overhead: 262144,               // Only for runtimes such as the JVM or Node: KB they take besides the program
   resolve(sourceCode) {                      // Optional source preprocessor
     return { source_code: sourceCode };
   },

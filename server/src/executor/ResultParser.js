@@ -1,12 +1,21 @@
 import { getStatusById } from '../languages/index.js';
 
 export class ResultParser {
-  parseExecutionResult({ exitCode, signal, timedOut, stdout, stderr }) {
+  parseExecutionResult({ exitCode, signal, timedOut, outputCut, stdout, stderr }) {
     if (timedOut) {
       return {
         status: getStatusById(5), // Time Limit Exceeded
         stdout: stdout || null,
         stderr: 'Time Limit Exceeded\n',
+        exit_code: null,
+      };
+    }
+
+    if (outputCut) {
+      return {
+        status: getStatusById(11), // Runtime Error
+        stdout: stdout || null,
+        stderr: 'Output limit exceeded (1 MB)\n',
         exit_code: null,
       };
     }

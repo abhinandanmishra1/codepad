@@ -1,14 +1,19 @@
-import { exec, spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
-import { promisify } from 'util';
 import config from '../utils/config.js';
 import logger from '../utils/logger.js';
 import { getLanguageById, getStatusById } from '../languages/index.js';
+import { canIsolate, nextUid, runCommand } from './isolation.js';
 import ResultParser from './ResultParser.js';
 
-const execAsync = promisify(exec);
+const COMPILE_MEMORY_KB = 1024 * 1024;
+const NATIVE_OVERHEAD_KB = 64 * 1024;
+
+/** 'tool "a path" file' as a list. The commands are ours; quotes only protect paths. */
+function words(command) {
+  return [...command.matchAll(/"([^"]*)"|(\S+)/g)].map(([, quoted, plain]) => quoted ?? plain);
+}
 
 export class ProcessSandbox {
   constructor() {
@@ -16,154 +21,99 @@ export class ProcessSandbox {
   }
 
   async execute(submission) {
+    if (config.nodeEnv === 'production' && !canIsolate) {
+      logger.error({ token: submission.token }, 'Not run: programs cannot be isolated on this server');
+      return {
+        status: getStatusById(13), // Internal Error
+        stdout: null,
+        stderr: 'Running code is switched off on this server for now.\n',
+        compile_output: null,
+        time: 0,
+        memory: null,
+        exit_code: null,
+      };
+    }
+
     const { token, source_code, stdin, cpu_time_limit } = submission;
     const language = getLanguageById(submission.language_id) || submission.language;
     const timeoutSeconds = cpu_time_limit || language.default_cpu_limit || 3.0;
     const timeoutMs = Math.round(timeoutSeconds * 1000);
+    const { source_file, compile_cmd, run_cmd, source_code: code } = { ...language, source_code, ...language.resolve?.(source_code || '') };
 
-    // Ephemeral isolated working directory
-    const scratchDir = path.join(os.tmpdir(), 'codebox', token);
-    await fs.mkdir(scratchDir, { recursive: true });
-
-    let sourceFile = language.source_file;
-    let compileCmd = language.compile_cmd;
-    let runCmd = language.run_cmd;
-    let codeToWrite = source_code || '';
-
-    if (typeof language.resolve === 'function') {
-      const resolved = language.resolve(codeToWrite);
-      if (resolved.source_file) sourceFile = resolved.source_file;
-      if (resolved.compile_cmd) compileCmd = resolved.compile_cmd;
-      if (resolved.run_cmd) runCmd = resolved.run_cmd;
-      if (resolved.source_code !== undefined) codeToWrite = resolved.source_code;
-    }
-
-    const sourcePath = path.join(scratchDir, sourceFile);
-    await fs.writeFile(sourcePath, codeToWrite, 'utf-8');
+    const uid = canIsolate ? nextUid() : null;
+    const scratchDir = await this.prepare(token, uid, source_file, code || '');
+    const clean = (text) => text && text.replaceAll(`/private${scratchDir}`, scratchDir).replaceAll(scratchDir + path.sep, '').replaceAll(scratchDir, '');
 
     try {
-      // 1. Compilation phase if required
-      if (compileCmd) {
-        logger.info({ token, compile_cmd: compileCmd }, `🔨 Compiling [${language.name}]...`);
-        try {
-          await execAsync(compileCmd, {
-            cwd: scratchDir,
-            timeout: Math.max(15000, timeoutMs + 5000),
-            maxBuffer: 10 * 1024 * 1024,
-          });
-        } catch (compileErr) {
-          let compileOutput = compileErr.stderr || compileErr.stdout || compileErr.message;
-          if (compileOutput && typeof compileOutput === 'string') {
-            const privScratch = scratchDir.startsWith('/var/') ? '/private' + scratchDir : scratchDir;
-            compileOutput = compileOutput
-              .replaceAll(privScratch + path.sep, '')
-              .replaceAll(privScratch, '')
-              .replaceAll(scratchDir + path.sep, '')
-              .replaceAll(scratchDir, '');
-          }
-          logger.warn({ token, error: (compileOutput || '').slice(0, 200) }, `❌ Compilation failed for [${language.name}]`);
+      if (compile_cmd) {
+        logger.info({ token, compile_cmd }, `🔨 Compiling [${language.name}]...`);
+        const built = await runCommand(words(compile_cmd), {
+          cwd: scratchDir,
+          uid,
+          timeoutMs: Math.max(15000, timeoutMs + 5000),
+          memoryKb: COMPILE_MEMORY_KB,
+          memoryFlag: 'data',
+        });
+        if (built.exitCode !== 0 || built.timedOut || built.outputCut) {
+          const compile_output = clean(built.stderr || built.stdout) || (built.timedOut ? 'Compiling took too long\n' : 'Compilation failed\n');
+          logger.warn({ token, error: compile_output.slice(0, 200) }, `❌ Compilation failed for [${language.name}]`);
           return {
             status: getStatusById(6), // Compilation Error
             stdout: null,
             stderr: null,
-            compile_output: compileOutput,
+            compile_output,
             time: 0,
             memory: 0,
-            exit_code: compileErr.code || 1,
+            exit_code: built.exitCode || 1,
           };
         }
       }
 
-      // 2. Execution phase with resource limits and stdin
-      logger.info({ token, run_cmd: runCmd, timeout: `${timeoutSeconds}s` }, `🚀 Executing [${language.name}]...`);
+      logger.info({ token, run_cmd, timeout: `${timeoutSeconds}s` }, `🚀 Executing [${language.name}]...`);
       const startTime = process.hrtime.bigint();
-      const runResult = await this.runProcess(runCmd, scratchDir, stdin || '', timeoutMs);
-      const endTime = process.hrtime.bigint();
-      const executionTime = Number(endTime - startTime) / 1e9; // in seconds
+      const result = await runCommand(words(run_cmd), {
+        cwd: scratchDir,
+        uid,
+        stdin: stdin || '',
+        timeoutMs,
+        memoryKb: (language.default_memory_limit || 262144) + (language.runtime_overhead || NATIVE_OVERHEAD_KB),
+        memoryFlag: language.runtime_overhead ? 'data' : 'as',
+      });
+      const executionTime = Number(process.hrtime.bigint() - startTime) / 1e9; // in seconds
 
-      const parsed = this.parser.parseExecutionResult(runResult);
-
-      const sanitizePaths = (text) => {
-        if (!text || typeof text !== 'string') return text;
-        const privScratch = scratchDir.startsWith('/var/') ? '/private' + scratchDir : scratchDir;
-        return text
-          .replaceAll(privScratch + path.sep, '')
-          .replaceAll(privScratch, '')
-          .replaceAll(scratchDir + path.sep, '')
-          .replaceAll(scratchDir, '');
-      };
-
-      if (parsed.stderr) parsed.stderr = sanitizePaths(parsed.stderr);
-      if (parsed.stdout) parsed.stdout = sanitizePaths(parsed.stdout);
-
+      const parsed = this.parser.parseExecutionResult(result);
       return {
         ...parsed,
+        stdout: clean(parsed.stdout),
+        stderr: clean(parsed.stderr),
         compile_output: null,
         time: parseFloat(executionTime.toFixed(3)),
-        memory: Math.round(process.memoryUsage().heapUsed / 1024), // Memory KB
+        memory: result.memoryKb,
       };
     } finally {
-      // Immediate scratchpad cleanup
-      try {
-        await fs.rm(scratchDir, { recursive: true, force: true });
-      } catch (err) {
+      await fs.rm(scratchDir, { recursive: true, force: true }).catch((err) => {
         logger.warn({ token, err: err.message }, 'Failed to clean scratchpad directory');
-      }
+      });
     }
   }
 
-  runProcess(command, cwd, stdin, timeoutMs) {
-    return new Promise((resolve) => {
-      const [cmd, ...args] = command.split(' ');
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-
-      const child = spawn(cmd, args, {
-        cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill('SIGKILL');
-      }, timeoutMs);
-
-      if (stdin) {
-        child.stdin.write(stdin);
-      }
-      child.stdin.end();
-
-      child.stdout.on('data', (data) => {
-        if (stdout.length < 10 * 1024 * 1024) stdout += data.toString();
-      });
-
-      child.stderr.on('data', (data) => {
-        if (stderr.length < 10 * 1024 * 1024) stderr += data.toString();
-      });
-
-      child.on('close', (code, signal) => {
-        clearTimeout(timer);
-        resolve({
-          exitCode: code,
-          signal,
-          timedOut,
-          stdout,
-          stderr,
-        });
-      });
-
-      child.on('error', (err) => {
-        clearTimeout(timer);
-        resolve({
-          exitCode: 1,
-          signal: null,
-          timedOut: false,
-          stdout,
-          stderr: stderr || err.message,
-        });
-      });
-    });
+  /** A folder that only this run's user can open, in one that nobody can list. */
+  async prepare(token, uid, sourceFile, code) {
+    const base = path.join(os.tmpdir(), 'codebox');
+    const scratchDir = path.join(base, token);
+    await fs.mkdir(base, { recursive: true });
+    if (uid !== null) {
+      await fs.chown(base, 0, 0);
+      await fs.chmod(base, 0o711);
+    }
+    await fs.mkdir(scratchDir, { recursive: true, mode: 0o700 });
+    const sourcePath = path.join(scratchDir, sourceFile);
+    await fs.writeFile(sourcePath, code, 'utf-8');
+    if (uid !== null) {
+      await fs.chown(sourcePath, uid, uid);
+      await fs.chown(scratchDir, uid, uid);
+    }
+    return scratchDir;
   }
 }
 

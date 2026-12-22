@@ -8,6 +8,7 @@ export default {
   run_cmd: 'node Solution.js',
   default_cpu_limit: 2.0,
   default_memory_limit: 262144,
+  runtime_overhead: 262144, // KB Node takes besides the program
   resolve(sourceCode) {
     const code = sourceCode || '';
     let prefix = '';
