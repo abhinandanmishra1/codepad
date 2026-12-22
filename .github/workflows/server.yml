@@ -21,7 +21,9 @@ jobs:
       - name: Build the production image
         run: docker build -t codepad-server server
       - name: The image isolates programs
-        run: docker run --rm codepad-server node -e "import('/app/src/executor/isolation.js').then((m) => process.exit(m.canIsolate ? 0 : 1))"
+        run: >
+          docker run --rm codepad-server
+          node -e "import('/app/src/executor/isolation.js').then((m) => process.exit(m.canIsolate ? 0 : 1))"
       # In the image, because isolating programs needs its tools and root.
       - name: Run all tests in it
         run: >
