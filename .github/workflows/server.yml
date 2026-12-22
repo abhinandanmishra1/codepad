@@ -1,0 +1,30 @@
+name: server
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:7
+        ports: ["27017:27017"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the production image
+        run: docker build -t codepad-server server
+      - name: The image isolates programs
+        run: docker run --rm codepad-server node -e "import('/app/src/executor/isolation.js').then((m) => process.exit(m.canIsolate ? 0 : 1))"
+      # In the image, because isolating programs needs its tools and root.
+      - name: Run all tests in it
+        run: >
+          docker run --rm --network host -e NODE_ENV=test -e MONGODB_URI=mongodb://127.0.0.1:27017/test
+          -v "$PWD/server:/src" -w /src codepad-server
+          sh -c "npm ci --no-audit --no-fund && node --test tests/"

@@ -1,4 +1,4 @@
-# CodePad [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Tests](https://img.shields.io/badge/Tests-52%2F52%20Passing-brightgreen.svg)](server/tests) [![Vercel](https://img.shields.io/badge/Frontend-Vercel-black.svg)](https://codepad.abhinandanmishra.in) [![Railway](https://img.shields.io/badge/Backend-Railway-blueviolet.svg)](https://codepad-server.abhinandanmishra.in)
+# CodePad [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Tests](https://img.shields.io/badge/Tests-116%2F116%20Passing-brightgreen.svg)](server/tests) [![Vercel](https://img.shields.io/badge/Frontend-Vercel-black.svg)](https://codepad.abhinandanmishra.in) [![Railway](https://img.shields.io/badge/Backend-Railway-blueviolet.svg)](https://codepad-server.abhinandanmishra.in)
 
 **CodePad** is a browser-based multi-language coding IDE for competitive programming and everyday code execution.
 
@@ -114,7 +114,7 @@ sequenceDiagram
 
 * **Multi-language IDE** — Write, run, and test C++, Java, Python, JavaScript, TypeScript, and C.
 * **Monaco Editor** — Rich code editing with syntax highlighting and language support.
-* **Sandboxed Execution** — Isolated execution with CPU, memory, and process limits.
+* **Isolated Execution** — Every run gets a user of its own, an empty environment, and limits on time, memory, processes, files, and output.
 * **Security Auditor** — 20-category pre-execution security analysis.
 * **Real-time Telemetry** — Execution status, runtime, and memory usage.
 * **Custom Input** — Run code against custom stdin test cases.
@@ -242,7 +242,14 @@ cd client
 npm run build
 ```
 
-Current backend suite contains **52 automated tests** covering security, compilers, queues, and API routes.
+The backend suite contains **116 automated tests** covering isolation, security, compilers, queues, and API routes.
+
+The isolation tests need Linux and root, so they are skipped on a laptop. To run them in the production image, as CI does:
+
+```bash
+docker build -t codepad-server server
+docker run --rm -e NODE_ENV=test -v "$PWD/server:/src" -w /src codepad-server sh -c "npm ci && node --test tests/"
+```
 
 ---
 
@@ -259,7 +266,15 @@ CLIENT_URL=https://codepad.abhinandanmishra.in
 RATE_LIMIT_MAX=30
 EXECUTION_TIMEOUT_MS=5000
 MAX_MEMORY_MB=256
+MONGODB_URI=<mongodb-connection-string>
+JWT_SECRET=<a long random value: openssl rand -hex 48>
+GOOGLE_CLIENT_ID=<google-oauth-client-id>
 ```
+
+Without a `JWT_SECRET` of your own the server makes one up at every start, and everybody has to sign in again.
+
+The container has to start as root, because it gives every submission another user. `GET /health` says `"isolation": "on"` when that works.
+When it doesn't, a production server refuses to run code.
 
 Optional:
 

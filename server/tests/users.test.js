@@ -44,6 +44,7 @@ before(async () => {
     },
     body: JSON.stringify({
       title: 'Alice QuickSort',
+      command: '/quicksort',
       languageId: 63,
       languageName: 'JavaScript (Node.js)',
       code: 'function qs() { return []; }',
